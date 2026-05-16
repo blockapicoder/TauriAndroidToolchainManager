@@ -1,0 +1,788 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tauri Android Toolchain Manager</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, Segoe UI, Arial, sans-serif;
+        background: #101418;
+        color: #eef3f8;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #101418;
+      }
+
+      main {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 28px;
+      }
+
+      header {
+        display: flex;
+        justify-content: space-between;
+        gap: 18px;
+        align-items: flex-start;
+        margin-bottom: 18px;
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 28px;
+        font-weight: 760;
+      }
+
+      p {
+        margin: 0;
+        color: #aeb9c5;
+        line-height: 1.45;
+      }
+
+      .tabs {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+
+      .tab {
+        min-width: 132px;
+        background: #151b21;
+      }
+
+      .tab.active {
+        background: #62b3ff;
+        border-color: #62b3ff;
+        color: #071018;
+      }
+
+      .status-pill {
+        min-width: 132px;
+        text-align: center;
+        border: 1px solid #2a3642;
+        border-radius: 7px;
+        padding: 9px 12px;
+        color: #aeb9c5;
+        background: #151b21;
+        font-weight: 650;
+      }
+
+      .status-pill.ready {
+        color: #121815;
+        background: #72e0a2;
+        border-color: #72e0a2;
+      }
+
+      .panel {
+        border: 1px solid #2a3642;
+        border-radius: 8px;
+        background: #151b21;
+        padding: 18px;
+        margin-bottom: 16px;
+      }
+
+      .row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 10px;
+        align-items: center;
+        margin-bottom: 10px;
+      }
+
+      .actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-top: 10px;
+      }
+
+      input {
+        width: 100%;
+        height: 40px;
+        border: 1px solid #334251;
+        border-radius: 6px;
+        background: #0f1419;
+        color: #eef3f8;
+        padding: 0 12px;
+        font-size: 14px;
+      }
+
+      button {
+        height: 40px;
+        border: 1px solid #405060;
+        border-radius: 6px;
+        padding: 0 14px;
+        background: #22303b;
+        color: #eef3f8;
+        font-weight: 700;
+        cursor: pointer;
+      }
+
+      button.primary {
+        background: #62b3ff;
+        border-color: #62b3ff;
+        color: #071018;
+      }
+
+      button.danger {
+        background: #43252a;
+        border-color: #80505a;
+        color: #ffd8dd;
+      }
+
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+
+      .screen { display: none; }
+      .screen.active { display: block; }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      h2 {
+        margin: 0 0 14px;
+        font-size: 16px;
+      }
+
+      label {
+        display: block;
+        color: #aeb9c5;
+        font-size: 13px;
+        font-weight: 700;
+        margin-bottom: 6px;
+      }
+
+      .check {
+        display: grid;
+        grid-template-columns: 24px minmax(0, 1fr);
+        gap: 10px;
+        align-items: start;
+        padding: 9px 0;
+        border-top: 1px solid #26323d;
+      }
+
+      .check:first-of-type { border-top: 0; }
+
+      .dot {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        margin-top: 1px;
+        border: 2px solid #677788;
+      }
+
+      .dot.ok {
+        background: #72e0a2;
+        border-color: #72e0a2;
+      }
+
+      .check strong {
+        display: block;
+        font-size: 14px;
+      }
+
+      .check span {
+        display: block;
+        margin-top: 3px;
+        font-family: Consolas, monospace;
+        font-size: 12px;
+        color: #93a0ad;
+        overflow-wrap: anywhere;
+      }
+
+      .logs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+      }
+
+      pre {
+        height: 260px;
+        overflow: auto;
+        margin: 0;
+        padding: 12px;
+        border-radius: 7px;
+        background: #090d11;
+        color: #d7e1ea;
+        border: 1px solid #26323d;
+        font-size: 12px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+      }
+
+      .hint {
+        color: #93a0ad;
+        font-size: 13px;
+      }
+
+      @media (max-width: 860px) {
+        main { padding: 18px; }
+        header, .row, .grid, .logs {
+          grid-template-columns: 1fr;
+          display: grid;
+        }
+        .status-pill { text-align: left; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>Tauri Android Toolchain Manager</h1>
+          <p>Installe une toolchain locale, puis utilise-la pour compiler une application Tauri Android vers un dossier de sortie.</p>
+        </div>
+        <div id="readyPill" class="status-pill">Non verifie</div>
+      </header>
+
+      <nav class="tabs">
+        <button id="installTab" class="tab active">Installer</button>
+        <button id="createTab" class="tab">Create</button>
+        <button id="buildTab" class="tab">Builder</button>
+        <button id="launcherTab" class="tab">Launcher</button>
+      </nav>
+
+      <section id="installScreen" class="screen active">
+        <div class="panel">
+          <label for="installDir">Dossier de toolchain</label>
+          <div class="row">
+            <input id="installDir" placeholder="Dossier ou installer runtimes, Android SDK, Rust, Node..." />
+            <button data-pick="installDir">Parcourir</button>
+          </div>
+          <div class="actions">
+            <button id="inspectBtn">Verifier</button>
+            <button id="installBtn" class="primary">Telecharger</button>
+          </div>
+        </div>
+
+        <section class="grid">
+          <div class="panel">
+            <h2>Dependances</h2>
+            <div id="tools"></div>
+          </div>
+          <div class="panel">
+            <h2>Fichiers generes</h2>
+            <div id="generated"></div>
+          </div>
+        </section>
+      </section>
+
+      <section id="createScreen" class="screen">
+        <div class="panel">
+          <label for="createToolchainDir">Dossier de toolchain deja telechargee</label>
+          <div class="row">
+            <input id="createToolchainDir" placeholder="Ex: C:\AndroidTauriToolchain" />
+            <button data-pick="createToolchainDir">Parcourir</button>
+          </div>
+
+          <label for="createParentDir">Dossier parent du nouveau projet</label>
+          <div class="row">
+            <input id="createParentDir" placeholder="Ex: C:\openai-codex" />
+            <button data-pick="createParentDir">Parcourir</button>
+          </div>
+
+          <label for="createProjectName">Nom du projet Vite TypeScript</label>
+          <div class="row">
+            <input id="createProjectName" placeholder="Ex: mon-application" />
+          </div>
+
+          <div class="actions">
+            <button id="createProjectBtn" class="primary">Create</button>
+            <button id="watchProjectBtn">Build watch</button>
+            <button id="openVsCodeBtn">Ouvrir VS Code</button>
+          </div>
+          <p class="hint" style="margin-top: 10px;">Create genere un projet Vite TypeScript, lance npm install avec le Node de la toolchain, puis Build watch reconstruit dist a chaque modification.</p>
+        </div>
+      </section>
+
+      <section id="launcherScreen" class="screen">
+        <div class="panel">
+          <label for="launcherProjectDir">Application a lancer</label>
+          <div class="row">
+            <input id="launcherProjectDir" placeholder="Projet Vite, ou dossier dist avec index.html" />
+            <button data-pick="launcherProjectDir">Parcourir</button>
+          </div>
+
+          <label for="launcherToolchainDir">Dossier de toolchain</label>
+          <div class="row">
+            <input id="launcherToolchainDir" placeholder="Ex: C:\AndroidTauriToolchain" />
+            <button data-pick="launcherToolchainDir">Parcourir</button>
+          </div>
+
+          <div class="actions">
+            <button id="launchProjectBtn" class="primary">Lancer</button>
+            <button id="launcherWatchBtn">Build watch</button>
+            <button id="launcherVsCodeBtn">Ouvrir VS Code</button>
+          </div>
+          <p class="hint" style="margin-top: 10px;">Lancer ouvre le fichier dist/index.html si l'application est un projet Vite. Build watch reconstruit dist a chaque modification.</p>
+        </div>
+      </section>
+
+      <section id="buildScreen" class="screen">
+        <div class="panel">
+          <label for="buildToolchainDir">Dossier de toolchain deja telechargee</label>
+          <div class="row">
+            <input id="buildToolchainDir" placeholder="Ex: C:\AndroidTauriToolchain" />
+            <button data-pick="buildToolchainDir">Parcourir</button>
+          </div>
+
+          <label for="projectDir">Application a builder</label>
+          <div class="row">
+            <input id="projectDir" placeholder="Projet Tauri, projet Vite, ou dossier dist avec index.html" />
+            <button data-pick="projectDir">Parcourir</button>
+          </div>
+
+          <label for="outputDir">Dossier de sortie APK/AAB/EXE</label>
+          <div class="row">
+            <input id="outputDir" placeholder="Ex: C:\openai-codex\BuildsAndroid" />
+            <button data-pick="outputDir">Parcourir</button>
+          </div>
+
+          <label for="appName">Nom de l'application</label>
+          <div class="row">
+            <input id="appName" placeholder="Ex: Pixel Planet Survival" />
+          </div>
+
+          <label for="appIdentifier">Identifiant Android</label>
+          <div class="row">
+            <input id="appIdentifier" placeholder="Ex: com.pixelplanet.survival" />
+          </div>
+
+          <div class="actions">
+            <button id="buildBtn" class="primary">Builder APK/AAB</button>
+            <button id="buildExeBtn">Builder Exe</button>
+          </div>
+          <p class="hint" style="margin-top: 10px;">Le build lance npm install, compile, puis copie les fichiers generes dans le dossier de sortie.</p>
+        </div>
+
+        <section class="grid">
+          <div class="panel">
+            <h2>Dependances toolchain</h2>
+            <div id="buildTools"></div>
+          </div>
+          <div class="panel">
+            <h2>Fichiers toolchain</h2>
+            <div id="buildGenerated"></div>
+          </div>
+        </section>
+      </section>
+
+      <section class="panel">
+        <div class="row">
+          <div>
+            <h2 style="margin: 0 0 6px;">Logs</h2>
+            <div class="hint" id="taskLine">Aucune tache en cours.</div>
+          </div>
+          <button id="stopBtn" class="danger" disabled>Arreter</button>
+        </div>
+        <div class="logs" style="margin-top: 14px;">
+          <pre id="stdout"></pre>
+          <pre id="stderr"></pre>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const invoke = window.__TAURI__.core.invoke;
+      const installDir = document.querySelector("#installDir");
+      const buildToolchainDir = document.querySelector("#buildToolchainDir");
+      const createToolchainDir = document.querySelector("#createToolchainDir");
+      const createParentDir = document.querySelector("#createParentDir");
+      const createProjectName = document.querySelector("#createProjectName");
+      const launcherProjectDir = document.querySelector("#launcherProjectDir");
+      const launcherToolchainDir = document.querySelector("#launcherToolchainDir");
+      const projectDir = document.querySelector("#projectDir");
+      const outputDir = document.querySelector("#outputDir");
+      const appName = document.querySelector("#appName");
+      const appIdentifier = document.querySelector("#appIdentifier");
+      const inspectBtn = document.querySelector("#inspectBtn");
+      const installBtn = document.querySelector("#installBtn");
+      const buildBtn = document.querySelector("#buildBtn");
+      const buildExeBtn = document.querySelector("#buildExeBtn");
+      const createProjectBtn = document.querySelector("#createProjectBtn");
+      const watchProjectBtn = document.querySelector("#watchProjectBtn");
+      const openVsCodeBtn = document.querySelector("#openVsCodeBtn");
+      const launchProjectBtn = document.querySelector("#launchProjectBtn");
+      const launcherWatchBtn = document.querySelector("#launcherWatchBtn");
+      const launcherVsCodeBtn = document.querySelector("#launcherVsCodeBtn");
+      const stopBtn = document.querySelector("#stopBtn");
+      const readyPill = document.querySelector("#readyPill");
+      const tools = document.querySelector("#tools");
+      const generated = document.querySelector("#generated");
+      const buildTools = document.querySelector("#buildTools");
+      const buildGenerated = document.querySelector("#buildGenerated");
+      const stdout = document.querySelector("#stdout");
+      const stderr = document.querySelector("#stderr");
+      const taskLine = document.querySelector("#taskLine");
+      const installTab = document.querySelector("#installTab");
+      const createTab = document.querySelector("#createTab");
+      const buildTab = document.querySelector("#buildTab");
+      const launcherTab = document.querySelector("#launcherTab");
+      const installScreen = document.querySelector("#installScreen");
+      const createScreen = document.querySelector("#createScreen");
+      const buildScreen = document.querySelector("#buildScreen");
+      const launcherScreen = document.querySelector("#launcherScreen");
+
+      let pollTimer = null;
+      let saveTimer = null;
+      let toolchainReady = false;
+
+      function currentConfig() {
+        return {
+          install_dir: installDir.value.trim(),
+          toolchain_dir: (buildToolchainDir.value.trim() || createToolchainDir.value.trim() || launcherToolchainDir.value.trim()),
+          create_parent_dir: createParentDir.value.trim(),
+          create_project_name: createProjectName.value.trim(),
+          project_dir: projectDir.value.trim(),
+          output_dir: outputDir.value.trim(),
+          app_name: appName.value.trim(),
+          app_identifier: appIdentifier.value.trim()
+        };
+      }
+
+      async function saveConfigNow() {
+        try {
+          await invoke("save_build_config", { config: currentConfig() });
+        } catch (error) {
+          taskLine.textContent = `Configuration non enregistree: ${error}`;
+        }
+      }
+
+      function saveConfigSoon() {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(saveConfigNow, 350);
+      }
+
+      async function loadConfig() {
+        const config = await invoke("load_build_config");
+        installDir.value = config.install_dir || "";
+        buildToolchainDir.value = config.toolchain_dir || config.install_dir || "";
+        createToolchainDir.value = config.toolchain_dir || config.install_dir || "";
+        launcherToolchainDir.value = config.toolchain_dir || config.install_dir || "";
+        createParentDir.value = config.create_parent_dir || "";
+        createProjectName.value = config.create_project_name || "my-vite-app";
+        projectDir.value = config.project_dir || "";
+        launcherProjectDir.value = config.project_dir || "";
+        outputDir.value = config.output_dir || "";
+        appName.value = config.app_name || "Generated Android App";
+        appIdentifier.value = config.app_identifier || "com.generated.androidapp";
+        const pathToCheck = buildToolchainDir.value.trim() || installDir.value.trim();
+        if (pathToCheck) {
+          await inspectPath(pathToCheck, buildToolchainDir.value.trim() ? "build" : "install");
+        } else {
+          toolchainReady = false;
+          setReady(false, "Incomplet");
+        }
+      }
+
+      function switchScreen(name) {
+        const install = name === "install";
+        const create = name === "create";
+        const build = name === "build";
+        const launcher = name === "launcher";
+        installTab.classList.toggle("active", install);
+        createTab.classList.toggle("active", create);
+        buildTab.classList.toggle("active", build);
+        launcherTab.classList.toggle("active", launcher);
+        installScreen.classList.toggle("active", install);
+        createScreen.classList.toggle("active", create);
+        buildScreen.classList.toggle("active", build);
+        launcherScreen.classList.toggle("active", launcher);
+        if (launcher && projectDir.value.trim() && !launcherProjectDir.value.trim()) {
+          launcherProjectDir.value = projectDir.value.trim();
+        }
+        if ((build || create || launcher) && installDir.value.trim() && !buildToolchainDir.value.trim() && !createToolchainDir.value.trim() && !launcherToolchainDir.value.trim()) {
+          buildToolchainDir.value = installDir.value.trim();
+          createToolchainDir.value = installDir.value.trim();
+          launcherToolchainDir.value = installDir.value.trim();
+          saveConfigSoon();
+        }
+      }
+
+      function renderChecks(target, items) {
+        target.innerHTML = "";
+        if (!items || items.length === 0) {
+          target.innerHTML = "<p>Aucun element verifie.</p>";
+          return;
+        }
+        for (const item of items) {
+          const row = document.createElement("div");
+          row.className = "check";
+          row.innerHTML = `
+            <div class="dot ${item.found ? "ok" : ""}"></div>
+            <div>
+              <strong>${item.name}${item.required ? "" : " (optionnel)"}</strong>
+              <span>${item.path}</span>
+            </div>
+          `;
+          target.appendChild(row);
+        }
+      }
+
+      function setReady(isReady, label) {
+        readyPill.classList.toggle("ready", Boolean(isReady));
+        readyPill.textContent = label;
+      }
+
+      async function inspectPath(path, view) {
+        if (!path) {
+          taskLine.textContent = "Choisis d'abord un dossier.";
+          toolchainReady = false;
+          return null;
+        }
+        const result = await invoke("inspect_directory", { path });
+        toolchainReady = Boolean(result.ready);
+        if (result.install_dir && result.install_dir !== path) {
+          if (view === "install") installDir.value = result.install_dir;
+          if (view === "build") buildToolchainDir.value = result.install_dir;
+          createToolchainDir.value = result.install_dir;
+          launcherToolchainDir.value = result.install_dir;
+          saveConfigSoon();
+        }
+        setReady(result.ready, result.ready ? "Pret" : "Incomplet");
+        taskLine.textContent = result.ready
+          ? "Ce dossier contient les elements necessaires."
+          : "Il manque des elements dans ce dossier.";
+        if (view === "install") {
+          renderChecks(tools, result.tools);
+          renderChecks(generated, result.generated_files);
+        }
+        if (view === "build") {
+          renderChecks(buildTools, result.tools);
+          renderChecks(buildGenerated, result.generated_files);
+        }
+        return result;
+      }
+
+      async function inspectInstall() {
+        await inspectPath(installDir.value.trim(), "install");
+      }
+
+      async function inspectBuildToolchain() {
+        await inspectPath(buildToolchainDir.value.trim(), "build");
+      }
+
+      async function refreshStatus() {
+        const result = await invoke("status");
+        const state = result.state;
+        const blocked = state.running || !toolchainReady;
+        stdout.textContent = result.stdout_tail || "";
+        stderr.textContent = result.stderr_tail || "";
+        stopBtn.disabled = !state.running;
+        installBtn.disabled = state.running;
+        buildBtn.disabled = blocked;
+        buildExeBtn.disabled = blocked;
+        createProjectBtn.disabled = blocked;
+        watchProjectBtn.disabled = blocked;
+        openVsCodeBtn.disabled = blocked;
+        launchProjectBtn.disabled = blocked;
+        launcherWatchBtn.disabled = blocked;
+        launcherVsCodeBtn.disabled = blocked;
+        inspectBtn.disabled = state.running;
+        document.querySelectorAll("[data-pick]").forEach((button) => {
+          button.disabled = state.running;
+        });
+        taskLine.textContent = state.running
+          ? `${state.task || "Tache"} en cours, PID ${state.pid || "?"}`
+          : state.message || "Aucune tache en cours.";
+        if (!state.running && pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          if (installScreen.classList.contains("active") && installDir.value.trim()) {
+            await inspectInstall();
+          } else if (buildToolchainDir.value.trim()) {
+            await inspectBuildToolchain();
+          }
+        }
+      }
+
+      document.querySelectorAll("[data-pick]").forEach((button) => {
+        button.addEventListener("click", async () => {
+          const path = await invoke("choose_directory");
+          if (path) {
+            document.querySelector(`#${button.dataset.pick}`).value = path;
+            if (button.dataset.pick === "installDir") {
+              buildToolchainDir.value = path;
+              createToolchainDir.value = path;
+              launcherToolchainDir.value = path;
+              await inspectInstall();
+            }
+            if (button.dataset.pick === "buildToolchainDir") {
+              createToolchainDir.value = path;
+              launcherToolchainDir.value = path;
+              await inspectPath(path, "build");
+            }
+            if (button.dataset.pick === "createToolchainDir") {
+              buildToolchainDir.value = path;
+              launcherToolchainDir.value = path;
+              await inspectPath(path, "build");
+            }
+            if (button.dataset.pick === "launcherToolchainDir") {
+              buildToolchainDir.value = path;
+              createToolchainDir.value = path;
+              await inspectPath(path, "build");
+            }
+            if (button.dataset.pick === "projectDir") {
+              launcherProjectDir.value = path;
+            }
+            if (button.dataset.pick === "launcherProjectDir") {
+              projectDir.value = path;
+            }
+            saveConfigSoon();
+            await refreshStatus();
+          }
+        });
+      });
+
+      [installDir, buildToolchainDir, createToolchainDir, launcherToolchainDir, createParentDir, createProjectName, launcherProjectDir, projectDir, outputDir, appName, appIdentifier].forEach((input) => {
+        input.addEventListener("input", saveConfigSoon);
+        input.addEventListener("change", saveConfigSoon);
+      });
+
+      buildToolchainDir.addEventListener("change", () => {
+        createToolchainDir.value = buildToolchainDir.value;
+        launcherToolchainDir.value = buildToolchainDir.value;
+        inspectPath(buildToolchainDir.value.trim(), "build").finally(refreshStatus);
+      });
+
+      createToolchainDir.addEventListener("change", () => {
+        buildToolchainDir.value = createToolchainDir.value;
+        launcherToolchainDir.value = createToolchainDir.value;
+        inspectPath(createToolchainDir.value.trim(), "build").finally(refreshStatus);
+      });
+
+      launcherToolchainDir.addEventListener("change", () => {
+        buildToolchainDir.value = launcherToolchainDir.value;
+        createToolchainDir.value = launcherToolchainDir.value;
+        inspectPath(launcherToolchainDir.value.trim(), "build").finally(refreshStatus);
+      });
+
+      projectDir.addEventListener("change", () => {
+        launcherProjectDir.value = projectDir.value;
+      });
+
+      launcherProjectDir.addEventListener("change", () => {
+        projectDir.value = launcherProjectDir.value;
+      });
+
+      installTab.addEventListener("click", () => switchScreen("install"));
+      createTab.addEventListener("click", () => switchScreen("create"));
+      buildTab.addEventListener("click", () => switchScreen("build"));
+      launcherTab.addEventListener("click", () => switchScreen("launcher"));
+      inspectBtn.addEventListener("click", inspectInstall);
+
+      installBtn.addEventListener("click", async () => {
+        const path = installDir.value.trim();
+        if (!path) {
+          taskLine.textContent = "Choisis d'abord un dossier.";
+          return;
+        }
+        await invoke("start_install", { path });
+        await saveConfigNow();
+        await refreshStatus();
+        pollTimer = setInterval(refreshStatus, 1500);
+      });
+
+      createProjectBtn.addEventListener("click", async () => {
+        await saveConfigNow();
+        const result = await invoke("create_vite_project", {
+          toolchainDir: createToolchainDir.value.trim(),
+          parentDir: createParentDir.value.trim(),
+          projectName: createProjectName.value.trim()
+        });
+        if (result.state?.selected_dir) {
+          projectDir.value = result.state.selected_dir;
+          launcherProjectDir.value = result.state.selected_dir;
+          buildToolchainDir.value = createToolchainDir.value.trim() || buildToolchainDir.value;
+          launcherToolchainDir.value = createToolchainDir.value.trim() || launcherToolchainDir.value;
+          saveConfigSoon();
+        }
+        await refreshStatus();
+        pollTimer = setInterval(refreshStatus, 1500);
+      });
+
+      watchProjectBtn.addEventListener("click", async () => {
+        await saveConfigNow();
+        await invoke("start_vite_watch", {
+          toolchainDir: createToolchainDir.value.trim(),
+          projectDir: projectDir.value.trim()
+        });
+        await refreshStatus();
+        pollTimer = setInterval(refreshStatus, 1500);
+      });
+
+      openVsCodeBtn.addEventListener("click", async () => {
+        await invoke("open_project_vscode", { projectDir: projectDir.value.trim() });
+      });
+
+      launchProjectBtn.addEventListener("click", async () => {
+        projectDir.value = launcherProjectDir.value.trim();
+        await saveConfigNow();
+        await invoke("launch_project_app", { projectDir: launcherProjectDir.value.trim() });
+      });
+
+      launcherWatchBtn.addEventListener("click", async () => {
+        projectDir.value = launcherProjectDir.value.trim();
+        buildToolchainDir.value = launcherToolchainDir.value.trim();
+        await saveConfigNow();
+        await invoke("start_vite_watch", {
+          toolchainDir: launcherToolchainDir.value.trim(),
+          projectDir: launcherProjectDir.value.trim()
+        });
+        await refreshStatus();
+        pollTimer = setInterval(refreshStatus, 1500);
+      });
+
+      launcherVsCodeBtn.addEventListener("click", async () => {
+        projectDir.value = launcherProjectDir.value.trim();
+        await saveConfigNow();
+        await invoke("open_project_vscode", { projectDir: launcherProjectDir.value.trim() });
+      });
+
+      buildBtn.addEventListener("click", async () => {
+        await saveConfigNow();
+        await invoke("start_build", {
+          toolchainDir: buildToolchainDir.value.trim(),
+          projectDir: projectDir.value.trim(),
+          outputDir: outputDir.value.trim(),
+          appName: appName.value.trim(),
+          appIdentifier: appIdentifier.value.trim()
+        });
+        await refreshStatus();
+        pollTimer = setInterval(refreshStatus, 1500);
+      });
+
+      buildExeBtn.addEventListener("click", async () => {
+        await saveConfigNow();
+        await invoke("start_build_exe", {
+          toolchainDir: buildToolchainDir.value.trim(),
+          projectDir: projectDir.value.trim(),
+          outputDir: outputDir.value.trim(),
+          appName: appName.value.trim(),
+          appIdentifier: appIdentifier.value.trim()
+        });
+        await refreshStatus();
+        pollTimer = setInterval(refreshStatus, 1500);
+      });
+
+      stopBtn.addEventListener("click", async () => {
+        await invoke("stop_task");
+        await refreshStatus();
+      });
+
+      loadConfig().finally(refreshStatus);
+    </script>
+  </body>
+</html>

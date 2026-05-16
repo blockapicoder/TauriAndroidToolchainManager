@@ -1,0 +1,24 @@
+node_modules/
+src-tauri/target/
+dist/
+build/
+
+# Tauri / Rust generated output
+src-tauri/target/
+src-tauri/gen/android/
+
+# Logs and local runtime data
+logs/
+*.log
+*.tmp
+*.bak
+
+# Local editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Environment files
+.env
+.env.*
