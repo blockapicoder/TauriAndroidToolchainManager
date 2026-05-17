@@ -738,7 +738,7 @@ fn open_project_application(
             && current.task.as_deref() == Some("Vite localhost")
             && current.selected_dir.as_deref() == Some(selected_dir.as_str())
         {
-            open_url("http://127.0.0.1:5173")?;
+            open_vite_dev_url()?;
             drop(current);
             return status(state);
         }
@@ -823,7 +823,7 @@ fn start_vite_dev_server(
             }
             thread::sleep(std::time::Duration::from_millis(250));
         }
-        let _ = open_url("http://127.0.0.1:5173");
+        let _ = open_vite_dev_url();
 
         let exit = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
         if let Ok(mut current) = state_for_thread.task.lock() {
@@ -925,6 +925,11 @@ fn open_url(url: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Impossible d'ouvrir le navigateur: {e}"))
+}
+
+fn open_vite_dev_url() -> Result<(), String> {
+    let stamp = timestamp().unwrap_or(0);
+    open_url(&format!("http://127.0.0.1:5173/?cache_bust={stamp}"))
 }
 
 #[tauri::command]
@@ -2581,7 +2586,7 @@ fn create_vite_files(project_dir: &Path, project_name: &str) -> Result<(), Strin
     <title>Vite TypeScript App</title>
   </head>
   <body>
-    <main id="app"></main>
+    <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
@@ -2591,11 +2596,20 @@ fn create_vite_files(project_dir: &Path, project_name: &str) -> Result<(), Strin
         &project_dir.join("src").join("main.ts"),
         r##"import "./style.css";
 
-const app = document.querySelector<HTMLDivElement>("#app");
+function getAppRoot(): HTMLElement {
+  const existing = document.querySelector<HTMLElement>("#app");
 
-if (!app) {
-  throw new Error("Missing #app element");
+  if (existing) {
+    return existing;
+  }
+
+  const created = document.createElement("div");
+  created.id = "app";
+  document.body.appendChild(created);
+  return created;
 }
+
+const app = getAppRoot();
 
 app.innerHTML = `
   <section class="shell">
@@ -2688,6 +2702,13 @@ button {
 
 export default defineConfig({
   base: "./",
+  server: {
+    headers: {
+      "Cache-Control": "no-store, max-age=0",
+      "Pragma": "no-cache",
+      "Expires": "0"
+    }
+  },
   build: {
     outDir: "dist",
     emptyOutDir: true
