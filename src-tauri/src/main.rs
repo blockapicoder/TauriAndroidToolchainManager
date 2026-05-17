@@ -1900,13 +1900,17 @@ fn sign_apk(
             .arg(output_path)
             .arg("--ks")
             .arg(&keystore)
-            .arg(&aligned),
+            .arg(&aligned)
+            .envs(build_env(toolchain_dir)),
         stdout_log,
         stderr_log,
         "apksigner sign",
     )?;
     run_logged(
-        Command::new(&apksigner).args(["verify", "--verbose", "--print-certs"]).arg(output_path),
+        Command::new(&apksigner)
+            .args(["verify", "--verbose", "--print-certs"])
+            .arg(output_path)
+            .envs(build_env(toolchain_dir)),
         stdout_log,
         stderr_log,
         "apksigner verify",
