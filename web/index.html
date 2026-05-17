@@ -300,15 +300,18 @@
 
           <div class="actions">
             <button id="createProjectBtn" class="primary">Create</button>
-            <button id="watchProjectBtn">Build watch</button>
-            <button id="openVsCodeBtn">Ouvrir VS Code</button>
           </div>
-          <p class="hint" style="margin-top: 10px;">Create genere un projet Vite TypeScript, lance npm install avec le Node de la toolchain, puis Build watch reconstruit dist a chaque modification.</p>
+          <p class="hint" style="margin-top: 10px;">Create genere un projet Vite TypeScript et lance npm install avec le Node de la toolchain. Utilise Launcher pour ouvrir VS Code ou tester l'application en localhost.</p>
         </div>
       </section>
 
       <section id="launcherScreen" class="screen">
         <div class="panel">
+          <label for="launcherAppSelect">Application enregistree</label>
+          <div class="row">
+            <select id="launcherAppSelect"></select>
+          </div>
+
           <label for="launcherProjectDir">Application a lancer</label>
           <div class="row">
             <input id="launcherProjectDir" placeholder="Projet Vite, ou dossier dist avec index.html" />
@@ -322,11 +325,10 @@
           </div>
 
           <div class="actions">
-            <button id="launchProjectBtn" class="primary">Lancer</button>
-            <button id="launcherWatchBtn">Build watch</button>
+            <button id="launchProjectBtn" class="primary">Ouvrir application</button>
             <button id="launcherVsCodeBtn">Ouvrir VS Code</button>
           </div>
-          <p class="hint" style="margin-top: 10px;">Lancer ouvre le fichier dist/index.html si l'application est un projet Vite. Build watch reconstruit dist a chaque modification.</p>
+          <p class="hint" style="margin-top: 10px;">Ouvrir application lance Vite en localhost si le projet est une app Vite, puis ouvre le navigateur. Pour un dossier dist simple, il ouvre index.html.</p>
         </div>
       </section>
 
@@ -338,11 +340,19 @@
             <button data-pick="buildToolchainDir">Parcourir</button>
           </div>
 
-          <label for="projectDir">Application a builder</label>
+          <label for="buildAppSelect">Application enregistree</label>
           <div class="row">
-            <input id="projectDir" placeholder="Projet Tauri, projet Vite, ou dossier dist avec index.html" />
-            <button data-pick="projectDir">Parcourir</button>
+            <select id="buildAppSelect"></select>
           </div>
+
+          <input id="projectDir" type="hidden" />
+
+          <label for="buildDistDir">Repertoire dist</label>
+          <div class="row">
+            <input id="buildDistDir" placeholder="Selectionne une application enregistree" readonly />
+            <button id="buildDistBtn">Builder dist</button>
+          </div>
+          <p class="hint" id="buildDistStatus" style="margin-top: 10px;">Selectionne une application enregistree. Le build APK/EXE construira dist automatiquement si besoin.</p>
 
           <label for="outputDir">Dossier de sortie APK/AAB/EXE</label>
           <div class="row">
@@ -352,7 +362,7 @@
 
           <label for="appName">Nom de l'application</label>
           <div class="row">
-            <input id="appName" placeholder="Ex: Pixel Planet Survival" />
+            <input id="appName" placeholder="Ex: Pixel Planet Survival" readonly />
           </div>
 
           <label for="appIdentifier">Identifiant Android</label>
@@ -364,7 +374,7 @@
             <button id="buildBtn" class="primary">Builder APK/AAB</button>
             <button id="buildExeBtn">Builder Exe</button>
           </div>
-          <p class="hint" style="margin-top: 10px;">Le build lance npm install, compile, puis copie les fichiers generes dans le dossier de sortie.</p>
+          <p class="hint" style="margin-top: 10px;">Le build cree d'abord le repertoire dist pour les apps Vite, puis genere l'APK/AAB ou l'EXE.</p>
         </div>
 
         <section class="grid">
@@ -401,9 +411,14 @@
       const createToolchainDir = document.querySelector("#createToolchainDir");
       const createParentDir = document.querySelector("#createParentDir");
       const createProjectName = document.querySelector("#createProjectName");
+      const buildAppSelect = document.querySelector("#buildAppSelect");
+      const launcherAppSelect = document.querySelector("#launcherAppSelect");
       const launcherProjectDir = document.querySelector("#launcherProjectDir");
       const launcherToolchainDir = document.querySelector("#launcherToolchainDir");
       const projectDir = document.querySelector("#projectDir");
+      const buildDistDir = document.querySelector("#buildDistDir");
+      const buildDistBtn = document.querySelector("#buildDistBtn");
+      const buildDistStatus = document.querySelector("#buildDistStatus");
       const outputDir = document.querySelector("#outputDir");
       const appName = document.querySelector("#appName");
       const appIdentifier = document.querySelector("#appIdentifier");
@@ -412,10 +427,7 @@
       const buildBtn = document.querySelector("#buildBtn");
       const buildExeBtn = document.querySelector("#buildExeBtn");
       const createProjectBtn = document.querySelector("#createProjectBtn");
-      const watchProjectBtn = document.querySelector("#watchProjectBtn");
-      const openVsCodeBtn = document.querySelector("#openVsCodeBtn");
       const launchProjectBtn = document.querySelector("#launchProjectBtn");
-      const launcherWatchBtn = document.querySelector("#launcherWatchBtn");
       const launcherVsCodeBtn = document.querySelector("#launcherVsCodeBtn");
       const stopBtn = document.querySelector("#stopBtn");
       const readyPill = document.querySelector("#readyPill");
@@ -438,8 +450,15 @@
       let pollTimer = null;
       let saveTimer = null;
       let toolchainReady = false;
+      let apps = [];
+      let selectedAppId = "";
 
       function currentConfig() {
+        const selected = currentSelectedApp();
+        if (selected) {
+          selected.output_dir = outputDir.value.trim();
+          selected.app_identifier = appIdentifier.value.trim() || selected.app_identifier;
+        }
         return {
           install_dir: installDir.value.trim(),
           toolchain_dir: (buildToolchainDir.value.trim() || createToolchainDir.value.trim() || launcherToolchainDir.value.trim()),
@@ -448,7 +467,9 @@
           project_dir: projectDir.value.trim(),
           output_dir: outputDir.value.trim(),
           app_name: appName.value.trim(),
-          app_identifier: appIdentifier.value.trim()
+          app_identifier: appIdentifier.value.trim(),
+          selected_app_id: selectedAppId,
+          apps
         };
       }
 
@@ -465,6 +486,117 @@
         saveTimer = setTimeout(saveConfigNow, 350);
       }
 
+      function appIdForPath(path) {
+        let hash = 2166136261;
+        for (const ch of path.toLowerCase()) {
+          hash ^= ch.charCodeAt(0);
+          hash = Math.imul(hash, 16777619);
+        }
+        return `app-${hash >>> 0}`;
+      }
+
+      function identifierFromName(name) {
+        const slug = (name || "app")
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9]+/g, ".")
+          .replace(/^\.+|\.+$/g, "");
+        return `com.generated.${slug || "app"}`;
+      }
+
+      function nameFromPath(path) {
+        return (path || "").split(/[\\/]/).filter(Boolean).pop() || "Generated Android App";
+      }
+
+      function upsertApp(app, shouldSelect = true) {
+        if (!app || !app.project_dir) return;
+        const normalized = {
+          id: app.id || appIdForPath(app.project_dir),
+          name: app.name || "Generated Android App",
+          project_dir: app.project_dir,
+          app_identifier: app.app_identifier || identifierFromName(app.name),
+          output_dir: app.output_dir || outputDir.value.trim()
+        };
+        const index = apps.findIndex((item) => item.id === normalized.id || item.project_dir.toLowerCase() === normalized.project_dir.toLowerCase());
+        if (index >= 0) {
+          apps[index] = { ...apps[index], ...normalized };
+        } else {
+          apps.push(normalized);
+        }
+        if (shouldSelect) {
+          selectedAppId = normalized.id;
+          applySelectedApp(selectedAppId);
+        }
+        renderAppSelects();
+      }
+
+      function currentSelectedApp() {
+        return apps.find((app) => app.id === selectedAppId) || null;
+      }
+
+      function renderAppSelects() {
+        for (const select of [buildAppSelect, launcherAppSelect]) {
+          select.innerHTML = "";
+          if (apps.length === 0) {
+            const option = document.createElement("option");
+            option.value = "";
+            option.textContent = "Aucune application enregistree";
+            select.appendChild(option);
+            continue;
+          }
+          for (const app of apps) {
+            const option = document.createElement("option");
+            option.value = app.id;
+            option.textContent = app.name;
+            select.appendChild(option);
+          }
+          select.value = selectedAppId || apps[0].id;
+        }
+      }
+
+      function applySelectedApp(appId) {
+        const app = apps.find((item) => item.id === appId) || apps[0];
+        if (!app) {
+          selectedAppId = "";
+          renderAppSelects();
+          return;
+        }
+        selectedAppId = app.id;
+        projectDir.value = app.project_dir || "";
+        launcherProjectDir.value = app.project_dir || "";
+        appName.value = app.name || "Generated Android App";
+        appIdentifier.value = app.app_identifier || identifierFromName(app.name);
+        if (app.output_dir) outputDir.value = app.output_dir;
+        renderAppSelects();
+        refreshDistStatusSoon();
+      }
+
+      let distStatusTimer = null;
+
+      function refreshDistStatusSoon() {
+        clearTimeout(distStatusTimer);
+        distStatusTimer = setTimeout(refreshDistStatus, 150);
+      }
+
+      async function refreshDistStatus() {
+        const path = projectDir.value.trim();
+        if (!path) {
+          buildDistDir.value = "";
+          buildDistStatus.textContent = "Selectionne une application enregistree.";
+          return;
+        }
+        try {
+          const result = await invoke("inspect_vite_dist", { projectDir: path });
+          buildDistDir.value = result.dist_dir || "";
+          buildDistStatus.textContent = result.message || "";
+          buildDistStatus.style.color = result.ready ? "#7ee787" : "#ffd27d";
+        } catch (error) {
+          buildDistStatus.textContent = String(error);
+          buildDistStatus.style.color = "#ff9b9b";
+        }
+      }
+
       async function loadConfig() {
         const config = await invoke("load_build_config");
         installDir.value = config.install_dir || "";
@@ -473,11 +605,24 @@
         launcherToolchainDir.value = config.toolchain_dir || config.install_dir || "";
         createParentDir.value = config.create_parent_dir || "";
         createProjectName.value = config.create_project_name || "my-vite-app";
+        apps = Array.isArray(config.apps) ? config.apps : [];
+        selectedAppId = config.selected_app_id || "";
         projectDir.value = config.project_dir || "";
         launcherProjectDir.value = config.project_dir || "";
         outputDir.value = config.output_dir || "";
         appName.value = config.app_name || "Generated Android App";
         appIdentifier.value = config.app_identifier || "com.generated.androidapp";
+        if (apps.length === 0 && projectDir.value.trim()) {
+          upsertApp({
+            id: appIdForPath(projectDir.value.trim()),
+            name: appName.value.trim() || "Generated Android App",
+            project_dir: projectDir.value.trim(),
+            app_identifier: appIdentifier.value.trim() || "com.generated.androidapp",
+            output_dir: outputDir.value.trim()
+          }, false);
+        }
+        renderAppSelects();
+        applySelectedApp(selectedAppId || (apps[0] && apps[0].id) || "");
         const pathToCheck = buildToolchainDir.value.trim() || installDir.value.trim();
         if (pathToCheck) {
           await inspectPath(pathToCheck, buildToolchainDir.value.trim() ? "build" : "install");
@@ -584,12 +729,12 @@
         installBtn.disabled = state.running;
         buildBtn.disabled = blocked;
         buildExeBtn.disabled = blocked;
-        createProjectBtn.disabled = blocked;
-        watchProjectBtn.disabled = blocked;
-        openVsCodeBtn.disabled = blocked;
-        launchProjectBtn.disabled = blocked;
-        launcherWatchBtn.disabled = blocked;
+        buildDistBtn.disabled = blocked || apps.length === 0;
+        createProjectBtn.disabled = state.running;
+        launchProjectBtn.disabled = false;
         launcherVsCodeBtn.disabled = blocked;
+        buildAppSelect.disabled = blocked || apps.length === 0;
+        launcherAppSelect.disabled = blocked || apps.length === 0;
         inspectBtn.disabled = state.running;
         document.querySelectorAll("[data-pick]").forEach((button) => {
           button.disabled = state.running;
@@ -634,11 +779,15 @@
               createToolchainDir.value = path;
               await inspectPath(path, "build");
             }
-            if (button.dataset.pick === "projectDir") {
-              launcherProjectDir.value = path;
-            }
             if (button.dataset.pick === "launcherProjectDir") {
               projectDir.value = path;
+              upsertApp({
+                id: appIdForPath(path),
+                name: nameFromPath(path),
+                project_dir: path,
+                app_identifier: identifierFromName(nameFromPath(path)),
+                output_dir: outputDir.value.trim()
+              });
             }
             saveConfigSoon();
             await refreshStatus();
@@ -646,7 +795,7 @@
         });
       });
 
-      [installDir, buildToolchainDir, createToolchainDir, launcherToolchainDir, createParentDir, createProjectName, launcherProjectDir, projectDir, outputDir, appName, appIdentifier].forEach((input) => {
+      [installDir, buildToolchainDir, createToolchainDir, launcherToolchainDir, createParentDir, createProjectName, launcherProjectDir, outputDir, appName, appIdentifier].forEach((input) => {
         input.addEventListener("input", saveConfigSoon);
         input.addEventListener("change", saveConfigSoon);
       });
@@ -669,12 +818,49 @@
         inspectPath(launcherToolchainDir.value.trim(), "build").finally(refreshStatus);
       });
 
-      projectDir.addEventListener("change", () => {
-        launcherProjectDir.value = projectDir.value;
-      });
-
       launcherProjectDir.addEventListener("change", () => {
         projectDir.value = launcherProjectDir.value;
+        if (launcherProjectDir.value.trim()) {
+          upsertApp({
+            id: appIdForPath(launcherProjectDir.value.trim()),
+            name: nameFromPath(launcherProjectDir.value.trim()),
+            project_dir: launcherProjectDir.value.trim(),
+            app_identifier: identifierFromName(nameFromPath(launcherProjectDir.value.trim())),
+            output_dir: outputDir.value.trim()
+          });
+        }
+      });
+
+      buildAppSelect.addEventListener("change", () => {
+        applySelectedApp(buildAppSelect.value);
+        refreshDistStatusSoon();
+        saveConfigSoon();
+      });
+
+      launcherAppSelect.addEventListener("change", () => {
+        applySelectedApp(launcherAppSelect.value);
+        saveConfigSoon();
+      });
+
+      buildDistBtn.addEventListener("click", async () => {
+        await saveConfigNow();
+        taskLine.textContent = "Build du repertoire dist en cours...";
+        stdout.textContent = "";
+        stderr.textContent = "";
+        try {
+          await invoke("start_vite_build", {
+            toolchainDir: buildToolchainDir.value.trim(),
+            projectDir: projectDir.value.trim()
+          });
+          await refreshStatus();
+          pollTimer = setInterval(async () => {
+            await refreshStatus();
+            if (!pollTimer) await refreshDistStatus();
+          }, 1500);
+        } catch (error) {
+          taskLine.textContent = `Build dist impossible: ${error}`;
+          stderr.textContent = String(error);
+        }
       });
 
       installTab.addEventListener("click", () => switchScreen("install"));
@@ -697,62 +883,74 @@
 
       createProjectBtn.addEventListener("click", async () => {
         await saveConfigNow();
-        const result = await invoke("create_vite_project", {
-          toolchainDir: createToolchainDir.value.trim(),
-          parentDir: createParentDir.value.trim(),
-          projectName: createProjectName.value.trim()
-        });
-        if (result.state?.selected_dir) {
-          projectDir.value = result.state.selected_dir;
-          launcherProjectDir.value = result.state.selected_dir;
-          buildToolchainDir.value = createToolchainDir.value.trim() || buildToolchainDir.value;
-          launcherToolchainDir.value = createToolchainDir.value.trim() || launcherToolchainDir.value;
-          saveConfigSoon();
+        taskLine.textContent = "Creation de l'application Vite en cours...";
+        stdout.textContent = "";
+        stderr.textContent = "";
+        try {
+          const result = await invoke("create_vite_project", {
+            toolchainDir: createToolchainDir.value.trim(),
+            parentDir: createParentDir.value.trim(),
+            projectName: createProjectName.value.trim()
+          });
+          if (result.state?.selected_dir) {
+            const createdName = createProjectName.value.trim() || nameFromPath(result.state.selected_dir);
+            upsertApp({
+              id: appIdForPath(result.state.selected_dir),
+              name: createdName,
+              project_dir: result.state.selected_dir,
+              app_identifier: identifierFromName(createdName),
+              output_dir: outputDir.value.trim()
+            });
+            projectDir.value = result.state.selected_dir;
+            launcherProjectDir.value = result.state.selected_dir;
+            appName.value = createdName;
+            appIdentifier.value = identifierFromName(createdName);
+            buildToolchainDir.value = createToolchainDir.value.trim() || buildToolchainDir.value;
+            launcherToolchainDir.value = createToolchainDir.value.trim() || launcherToolchainDir.value;
+            saveConfigSoon();
+          }
+          await refreshStatus();
+          pollTimer = setInterval(refreshStatus, 1500);
+        } catch (error) {
+          taskLine.textContent = `Creation impossible: ${error}`;
+          stderr.textContent = String(error);
         }
-        await refreshStatus();
-        pollTimer = setInterval(refreshStatus, 1500);
-      });
-
-      watchProjectBtn.addEventListener("click", async () => {
-        await saveConfigNow();
-        await invoke("start_vite_watch", {
-          toolchainDir: createToolchainDir.value.trim(),
-          projectDir: projectDir.value.trim()
-        });
-        await refreshStatus();
-        pollTimer = setInterval(refreshStatus, 1500);
-      });
-
-      openVsCodeBtn.addEventListener("click", async () => {
-        await invoke("open_project_vscode", { projectDir: projectDir.value.trim() });
       });
 
       launchProjectBtn.addEventListener("click", async () => {
         projectDir.value = launcherProjectDir.value.trim();
-        await saveConfigNow();
-        await invoke("launch_project_app", { projectDir: launcherProjectDir.value.trim() });
-      });
-
-      launcherWatchBtn.addEventListener("click", async () => {
-        projectDir.value = launcherProjectDir.value.trim();
         buildToolchainDir.value = launcherToolchainDir.value.trim();
         await saveConfigNow();
-        await invoke("start_vite_watch", {
-          toolchainDir: launcherToolchainDir.value.trim(),
-          projectDir: launcherProjectDir.value.trim()
-        });
-        await refreshStatus();
-        pollTimer = setInterval(refreshStatus, 1500);
+        taskLine.textContent = "Ouverture de l'application en cours...";
+        stdout.textContent = "";
+        stderr.textContent = "";
+        try {
+          await invoke("open_project_application", {
+            toolchainDir: launcherToolchainDir.value.trim(),
+            projectDir: launcherProjectDir.value.trim()
+          });
+          await refreshStatus();
+          pollTimer = setInterval(refreshStatus, 1500);
+        } catch (error) {
+          taskLine.textContent = `Ouverture impossible: ${error}`;
+          stderr.textContent = String(error);
+        }
       });
 
       launcherVsCodeBtn.addEventListener("click", async () => {
         projectDir.value = launcherProjectDir.value.trim();
         await saveConfigNow();
-        await invoke("open_project_vscode", { projectDir: launcherProjectDir.value.trim() });
+        try {
+          await invoke("open_project_vscode", { projectDir: launcherProjectDir.value.trim() });
+        } catch (error) {
+          taskLine.textContent = `VS Code impossible: ${error}`;
+          stderr.textContent = String(error);
+        }
       });
 
       buildBtn.addEventListener("click", async () => {
         await saveConfigNow();
+        await refreshDistStatus();
         await invoke("start_build", {
           toolchainDir: buildToolchainDir.value.trim(),
           projectDir: projectDir.value.trim(),
@@ -766,6 +964,7 @@
 
       buildExeBtn.addEventListener("click", async () => {
         await saveConfigNow();
+        await refreshDistStatus();
         await invoke("start_build_exe", {
           toolchainDir: buildToolchainDir.value.trim(),
           projectDir: projectDir.value.trim(),

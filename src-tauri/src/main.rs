@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Write},
+    net::TcpStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -58,6 +59,26 @@ struct BuildConfig {
     app_identifier: String,
     create_parent_dir: String,
     create_project_name: String,
+    selected_app_id: String,
+    apps: Vec<AppConfig>,
+}
+
+#[derive(Serialize)]
+struct DistStatus {
+    project_dir: String,
+    dist_dir: String,
+    ready: bool,
+    message: String,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct AppConfig {
+    id: String,
+    name: String,
+    project_dir: String,
+    app_identifier: String,
+    output_dir: String,
 }
 
 #[tauri::command]
@@ -87,6 +108,12 @@ fn load_build_config() -> BuildConfig {
 
 #[tauri::command]
 fn save_build_config(config: BuildConfig) -> Result<(), String> {
+    let apps = normalize_apps(config.apps, &config.project_dir, &config.app_name, &config.app_identifier, &config.output_dir);
+    let selected_app_id = if config.selected_app_id.trim().is_empty() {
+        apps.first().map(|app| app.id.clone()).unwrap_or_default()
+    } else {
+        config.selected_app_id.trim().to_string()
+    };
     let normalized = BuildConfig {
         install_dir: normalize_config_path(&config.install_dir),
         toolchain_dir: normalize_config_path(&config.toolchain_dir),
@@ -96,6 +123,8 @@ fn save_build_config(config: BuildConfig) -> Result<(), String> {
         app_identifier: default_if_empty(&config.app_identifier, "com.generated.androidapp"),
         create_parent_dir: config.create_parent_dir.trim().to_string(),
         create_project_name: default_if_empty(&config.create_project_name, "my-vite-app"),
+        selected_app_id,
+        apps,
     };
     let text = serde_json::to_string_pretty(&normalized)
         .map_err(|e| format!("Impossible de serialiser la config: {e}"))?;
@@ -212,19 +241,15 @@ fn start_build(
     }
 
     let is_tauri_project = project_dir.join("package.json").exists() && project_dir.join("src-tauri").exists();
-    let is_vite_project = project_dir.join("package.json").exists() && project_dir.join("vite.config.ts").exists();
+    let is_vite_project = is_vite_project(&project_dir);
     let effective_project_dir = if is_tauri_project {
         project_dir.clone()
     } else if is_vite_project {
-        let dist_dir = project_dir.join("dist");
-        if !dist_dir.join("index.html").exists() {
-            return Err("Ce projet Vite n'a pas encore de dist/index.html. Lance Build watch ou npm run build.".to_string());
-        }
-        dist_dir
+        project_dir.clone()
     } else {
         project_dir.clone()
     };
-    let is_web_dist = effective_project_dir.join("index.html").exists() && !effective_project_dir.join("package.json").exists();
+    let is_web_dist = is_vite_project || (effective_project_dir.join("index.html").exists() && !effective_project_dir.join("package.json").exists());
     if !is_tauri_project && !is_web_dist {
         return Err(
             "Choisis soit un projet Tauri complet, soit un dossier dist avec index.html.".to_string(),
@@ -321,19 +346,15 @@ fn start_build_exe(
     }
 
     let is_tauri_project = project_dir.join("package.json").exists() && project_dir.join("src-tauri").exists();
-    let is_vite_project = project_dir.join("package.json").exists() && project_dir.join("vite.config.ts").exists();
+    let is_vite_project = is_vite_project(&project_dir);
     let effective_project_dir = if is_tauri_project {
         project_dir.clone()
     } else if is_vite_project {
-        let dist_dir = project_dir.join("dist");
-        if !dist_dir.join("index.html").exists() {
-            return Err("Ce projet Vite n'a pas encore de dist/index.html. Lance Build watch ou npm run build.".to_string());
-        }
-        dist_dir
+        project_dir.clone()
     } else {
         project_dir.clone()
     };
-    let is_web_dist = effective_project_dir.join("index.html").exists() && !effective_project_dir.join("package.json").exists();
+    let is_web_dist = is_vite_project || (effective_project_dir.join("index.html").exists() && !effective_project_dir.join("package.json").exists());
     if !is_tauri_project && !is_web_dist {
         return Err(
             "Choisis soit un projet Tauri complet, soit un dossier dist avec index.html.".to_string(),
@@ -420,6 +441,10 @@ fn create_vite_project(
     if !inspect_path(&toolchain_dir).ready {
         return Err("La toolchain choisie est incomplete. Lance d'abord le telechargement.".to_string());
     }
+    let npm = toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd");
+    if !npm.exists() {
+        return Err(format!("Node/npm portable introuvable: {}", npm.display()));
+    }
     if project_name.is_empty() {
         return Err("Donne un nom au projet.".to_string());
     }
@@ -444,14 +469,15 @@ fn create_vite_project(
     let stderr_log = logs_dir.join(format!("create-{stamp}.err.log"));
     let stdout_file = File::create(&stdout_log).map_err(|e| format!("Log stdout impossible: {e}"))?;
     let stderr_file = File::create(&stderr_log).map_err(|e| format!("Log stderr impossible: {e}"))?;
-    let npm = toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd");
+    append_log(&stdout_log, &format!("Creation du projet Vite: {}\nInstallation npm avec: {}\n", project_dir.display(), npm.display()))?;
 
     let mut command = Command::new(&npm);
     command
         .arg("install")
         .current_dir(&project_dir)
         .stdout(Stdio::from(stdout_file))
-        .stderr(Stdio::from(stderr_file));
+        .stderr(Stdio::from(stderr_file))
+        .envs(build_env(&toolchain_dir));
     let mut child = hide_command_window(&mut command)
         .spawn()
         .map_err(|e| format!("Impossible de lancer npm install: {e}"))?;
@@ -485,6 +511,122 @@ fn create_vite_project(
                 "Projet Vite TypeScript pret.".to_string()
             } else {
                 format!("Creation terminee avec le code npm {exit}.")
+            };
+        }
+    });
+
+    status(state)
+}
+
+#[tauri::command]
+fn inspect_vite_dist(project_dir: String) -> Result<DistStatus, String> {
+    let project_dir = PathBuf::from(project_dir.trim());
+    if project_dir.as_os_str().is_empty() {
+        return Ok(DistStatus {
+            project_dir: String::new(),
+            dist_dir: String::new(),
+            ready: false,
+            message: "Aucune application selectionnee.".to_string(),
+        });
+    }
+
+    let dist_dir = if is_vite_project(&project_dir) {
+        project_dir.join("dist")
+    } else if project_dir.file_name().and_then(|name| name.to_str()) == Some("dist") {
+        project_dir.clone()
+    } else {
+        project_dir.join("dist")
+    };
+    let ready = dist_dir.join("index.html").exists();
+    Ok(DistStatus {
+        project_dir: project_dir.to_string_lossy().to_string(),
+        dist_dir: dist_dir.to_string_lossy().to_string(),
+        ready,
+        message: if ready {
+            "Le repertoire dist est pret.".to_string()
+        } else {
+            "Le repertoire dist/index.html est introuvable. Il sera construit automatiquement pendant Builder APK/AAB ou Builder Exe, ou maintenant avec Builder dist.".to_string()
+        },
+    })
+}
+
+#[tauri::command]
+fn start_vite_build(
+    toolchain_dir: String,
+    project_dir: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<TaskStateWithLogs, String> {
+    let toolchain_dir = normalize_toolchain_root(&PathBuf::from(toolchain_dir.trim()));
+    let project_dir = PathBuf::from(project_dir.trim());
+
+    if toolchain_dir.as_os_str().is_empty() || project_dir.as_os_str().is_empty() {
+        return Err("Choisis la toolchain et une application enregistree.".to_string());
+    }
+    if !inspect_path(&toolchain_dir).ready {
+        return Err("La toolchain choisie est incomplete. Lance d'abord le telechargement.".to_string());
+    }
+    validate_vite_project(&project_dir)?;
+    let npm = toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd");
+    if !npm.exists() {
+        return Err(format!("Node/npm portable introuvable: {}", npm.display()));
+    }
+
+    {
+        let current = state.task.lock().map_err(|_| "Etat interne verrouille.".to_string())?;
+        if current.running {
+            return Err("Une tache est deja en cours.".to_string());
+        }
+    }
+
+    let logs_dir = app_log_dir()?;
+    let stamp = timestamp()?;
+    let stdout_log = logs_dir.join(format!("vite-build-{stamp}.out.log"));
+    let stderr_log = logs_dir.join(format!("vite-build-{stamp}.err.log"));
+    let stdout_file = File::create(&stdout_log).map_err(|e| format!("Log stdout impossible: {e}"))?;
+    let stderr_file = File::create(&stderr_log).map_err(|e| format!("Log stderr impossible: {e}"))?;
+    append_log(&stdout_log, &format!("Build dist Vite: {}\n", project_dir.display()))?;
+
+    let mut command = Command::new(&npm);
+    command
+        .arg("run")
+        .arg("build")
+        .current_dir(&project_dir)
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
+        .envs(build_env(&toolchain_dir));
+    let mut child = hide_command_window(&mut command)
+        .spawn()
+        .map_err(|e| format!("Impossible de lancer npm run build: {e}"))?;
+
+    let pid = child.id();
+    let state_for_thread = Arc::clone(&state);
+    let project_dir_string = project_dir.to_string_lossy().to_string();
+    let stdout_string = stdout_log.to_string_lossy().to_string();
+    let stderr_string = stderr_log.to_string_lossy().to_string();
+
+    {
+        let mut current = state.task.lock().map_err(|_| "Etat interne verrouille.".to_string())?;
+        *current = TaskState {
+            running: true,
+            task: Some("Build dist Vite".to_string()),
+            pid: Some(pid),
+            exit_code: None,
+            selected_dir: Some(project_dir_string),
+            stdout_log: Some(stdout_string),
+            stderr_log: Some(stderr_string),
+            message: "Build dist lance.".to_string(),
+        };
+    }
+
+    thread::spawn(move || {
+        let exit = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+        if let Ok(mut current) = state_for_thread.task.lock() {
+            current.running = false;
+            current.exit_code = Some(exit);
+            current.message = if exit == 0 {
+                "Build dist termine. Le dossier dist est pret.".to_string()
+            } else {
+                format!("Build dist termine avec le code npm {exit}.")
             };
         }
     });
@@ -529,7 +671,8 @@ fn start_vite_watch(
         .arg("build:watch")
         .current_dir(&project_dir)
         .stdout(Stdio::from(stdout_file))
-        .stderr(Stdio::from(stderr_file));
+        .stderr(Stdio::from(stderr_file))
+        .envs(build_env(&toolchain_dir));
     let mut child = hide_command_window(&mut command)
         .spawn()
         .map_err(|e| format!("Impossible de lancer npm run build:watch: {e}"))?;
@@ -567,6 +710,133 @@ fn start_vite_watch(
 }
 
 #[tauri::command]
+fn start_vite_dev(
+    toolchain_dir: String,
+    project_dir: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<TaskStateWithLogs, String> {
+    start_vite_dev_server(toolchain_dir, project_dir, state)
+}
+
+#[tauri::command]
+fn open_project_application(
+    toolchain_dir: String,
+    project_dir: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<TaskStateWithLogs, String> {
+    let project_path = PathBuf::from(project_dir.trim());
+    if project_path.as_os_str().is_empty() {
+        return Err("Choisis une application a ouvrir.".to_string());
+    }
+
+    validate_vite_project(&project_path)?;
+
+    let selected_dir = project_path.to_string_lossy().to_string();
+    {
+        let current = state.task.lock().map_err(|_| "Etat interne verrouille.".to_string())?;
+        if current.running
+            && current.task.as_deref() == Some("Vite localhost")
+            && current.selected_dir.as_deref() == Some(selected_dir.as_str())
+        {
+            open_url("http://127.0.0.1:5173")?;
+            drop(current);
+            return status(state);
+        }
+    }
+
+    start_vite_dev_server(toolchain_dir, project_dir, state)
+}
+
+fn start_vite_dev_server(
+    toolchain_dir: String,
+    project_dir: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<TaskStateWithLogs, String> {
+    let toolchain_dir = normalize_toolchain_root(&PathBuf::from(toolchain_dir.trim()));
+    let project_dir = PathBuf::from(project_dir.trim());
+
+    if toolchain_dir.as_os_str().is_empty() || project_dir.as_os_str().is_empty() {
+        return Err("Choisis la toolchain et le projet Vite.".to_string());
+    }
+    validate_vite_project(&project_dir)?;
+    let npm = toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd");
+    if !npm.exists() {
+        return Err(format!("Node/npm portable introuvable: {}", npm.display()));
+    }
+
+    {
+        let current = state.task.lock().map_err(|_| "Etat interne verrouille.".to_string())?;
+        if current.running {
+            return Err("Une tache est deja en cours.".to_string());
+        }
+    }
+
+    let logs_dir = app_log_dir()?;
+    let stamp = timestamp()?;
+    let stdout_log = logs_dir.join(format!("vite-dev-{stamp}.out.log"));
+    let stderr_log = logs_dir.join(format!("vite-dev-{stamp}.err.log"));
+    let stdout_file = File::create(&stdout_log).map_err(|e| format!("Log stdout impossible: {e}"))?;
+    let stderr_file = File::create(&stderr_log).map_err(|e| format!("Log stderr impossible: {e}"))?;
+    append_log(&stdout_log, "Demarrage de Vite sur http://127.0.0.1:5173 ...\n")?;
+
+    let mut command = Command::new(&npm);
+    command
+        .arg("run")
+        .arg("dev")
+        .arg("--")
+        .arg("--host")
+        .arg("127.0.0.1")
+        .arg("--port")
+        .arg("5173")
+        .current_dir(&project_dir)
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
+        .envs(build_env(&toolchain_dir));
+    let mut child = hide_command_window(&mut command)
+        .spawn()
+        .map_err(|e| format!("Impossible de lancer npm run dev: {e}"))?;
+
+    let pid = child.id();
+    let state_for_thread = Arc::clone(&state);
+    let stdout_string = stdout_log.to_string_lossy().to_string();
+    let stderr_string = stderr_log.to_string_lossy().to_string();
+    let project_dir_string = project_dir.to_string_lossy().to_string();
+
+    {
+        let mut current = state.task.lock().map_err(|_| "Etat interne verrouille.".to_string())?;
+        *current = TaskState {
+            running: true,
+            task: Some("Vite localhost".to_string()),
+            pid: Some(pid),
+            exit_code: None,
+            selected_dir: Some(project_dir_string),
+            stdout_log: Some(stdout_string),
+            stderr_log: Some(stderr_string),
+            message: "Serveur Vite lance sur http://127.0.0.1:5173.".to_string(),
+        };
+    }
+
+    thread::spawn(move || {
+        for _ in 0..60 {
+            if TcpStream::connect("127.0.0.1:5173").is_ok() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let _ = open_url("http://127.0.0.1:5173");
+
+        let exit = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+        if let Ok(mut current) = state_for_thread.task.lock() {
+            current.running = false;
+            current.exit_code = Some(exit);
+            current.message = format!("Serveur Vite arrete avec le code {exit}.");
+        }
+    });
+
+    status(state)
+}
+
+#[tauri::command]
 fn open_project_vscode(project_dir: String) -> Result<(), String> {
     let project_dir = PathBuf::from(project_dir.trim());
     if project_dir.as_os_str().is_empty() {
@@ -587,10 +857,14 @@ fn launch_project_app(project_dir: String) -> Result<(), String> {
         return Err("Choisis une application a lancer.".to_string());
     }
 
+    launch_project_index(&project_dir)
+}
+
+fn launch_project_index(project_dir: &Path) -> Result<(), String> {
     let index_path = if project_dir.join("package.json").exists() && project_dir.join("vite.config.ts").exists() {
         let dist_index = project_dir.join("dist").join("index.html");
         if !dist_index.exists() {
-            return Err("Cette application Vite n'a pas encore de dist/index.html. Lance Build watch ou npm run build.".to_string());
+            return Err("Cette application Vite n'a pas encore de dist/index.html. Utilise Ouvrir application pour la lancer en localhost, ou build-la avant d'ouvrir dist.".to_string());
         }
         dist_index
     } else if project_dir.join("index.html").exists() {
@@ -607,6 +881,50 @@ fn launch_project_app(project_dir: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Impossible de lancer l'application locale: {e}"))
+}
+
+fn is_vite_project(project_dir: &Path) -> bool {
+    project_dir.join("package.json").exists()
+        && (project_dir.join("vite.config.ts").exists()
+            || project_dir.join("vite.config.js").exists()
+            || project_dir.join("vite.config.mjs").exists())
+}
+
+fn validate_vite_project(project_dir: &Path) -> Result<(), String> {
+    if !project_dir.exists() {
+        return Err(format!("Le dossier selectionne n'existe pas: {}", project_dir.display()));
+    }
+    if !project_dir.join("package.json").exists() {
+        return Err("Le dossier selectionne n'est pas une application Vite: package.json introuvable.".to_string());
+    }
+    if !is_vite_project(project_dir) {
+        return Err("Le dossier selectionne n'est pas une application Vite: vite.config.ts/js/mjs introuvable.".to_string());
+    }
+
+    let package_json = fs::read_to_string(project_dir.join("package.json"))
+        .map_err(|e| format!("Impossible de lire package.json: {e}"))?;
+    let parsed: serde_json::Value = serde_json::from_str(&package_json)
+        .map_err(|e| format!("package.json invalide: {e}"))?;
+    let has_dev_script = parsed
+        .get("scripts")
+        .and_then(|scripts| scripts.get("dev"))
+        .and_then(|script| script.as_str())
+        .map(|script| script.contains("vite"))
+        .unwrap_or(false);
+    if !has_dev_script {
+        return Err("Le dossier selectionne n'est pas une application Vite lancable: script npm \"dev\" avec vite introuvable.".to_string());
+    }
+
+    Ok(())
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    let mut command = Command::new("cmd.exe");
+    command.arg("/C").arg("start").arg("").arg(url);
+    hide_command_window(&mut command)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Impossible d'ouvrir le navigateur: {e}"))
 }
 
 #[tauri::command]
@@ -773,6 +1091,38 @@ fn run_rust_install(args: RustInstallArgs) -> Result<(), String> {
     append_log(&args.stdout_log, "\nInstallation terminee.\n")
 }
 
+fn build_vite_dist_if_needed(
+    npm: &Path,
+    project_dir: &Path,
+    envs: &[(String, String)],
+    stdout_log: &Path,
+    stderr_log: &Path,
+) -> Result<PathBuf, String> {
+    validate_vite_project(project_dir)?;
+    append_log(stdout_log, &format!("\n==> Build automatique du repertoire dist: {}\n", project_dir.display()))?;
+    run_logged(
+        Command::new(npm)
+            .arg("install")
+            .current_dir(project_dir)
+            .envs(envs.iter().cloned()),
+        stdout_log,
+        stderr_log,
+        "npm install application Vite",
+    )?;
+    run_logged(
+        Command::new(npm)
+            .args(["run", "build"])
+            .current_dir(project_dir)
+            .envs(envs.iter().cloned()),
+        stdout_log,
+        stderr_log,
+        "npm run build application Vite",
+    )?;
+    let dist_dir = project_dir.join("dist");
+    require_file(&dist_dir.join("index.html"), "dist/index.html")?;
+    Ok(dist_dir)
+}
+
 fn run_rust_build(args: RustBuildArgs) -> Result<(), String> {
     reset_log(&args.stdout_log)?;
     reset_log(&args.stderr_log)?;
@@ -780,8 +1130,13 @@ fn run_rust_build(args: RustBuildArgs) -> Result<(), String> {
     require_file(&args.toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd"), "npm")?;
     require_file(&args.toolchain_dir.join("env.cmd"), "env.cmd")?;
 
+    let envs = build_env(&args.toolchain_dir);
+    let npm = args.toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd");
     let mut project_dir = args.project_dir.clone();
     let is_tauri_project = project_dir.join("package.json").exists() && project_dir.join("src-tauri").exists();
+    if !is_tauri_project && is_vite_project(&project_dir) {
+        project_dir = build_vite_dist_if_needed(&npm, &project_dir, &envs, &args.stdout_log, &args.stderr_log)?;
+    }
     if !is_tauri_project {
         require_file(&project_dir.join("index.html"), "index.html")?;
         project_dir = create_dist_wrapper(&args.toolchain_dir, &project_dir, &args.app_name, &args.app_identifier, &args.stdout_log)?;
@@ -791,8 +1146,6 @@ fn run_rust_build(args: RustBuildArgs) -> Result<(), String> {
     fs::create_dir_all(&args.output_dir)
         .map_err(|e| format!("Impossible de creer {}: {e}", args.output_dir.display()))?;
 
-    let envs = build_env(&args.toolchain_dir);
-    let npm = args.toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd");
     run_logged(
         Command::new(&npm).arg("install").current_dir(&project_dir).envs(envs.clone()),
         &args.stdout_log,
@@ -861,8 +1214,13 @@ fn run_rust_build_exe(args: RustBuildExeArgs) -> Result<(), String> {
     require_file(&args.toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd"), "npm")?;
     require_file(&args.toolchain_dir.join("env.cmd"), "env.cmd")?;
 
+    let envs = build_env(&args.toolchain_dir);
+    let npm = args.toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd");
     let mut project_dir = args.project_dir.clone();
     let is_tauri_project = project_dir.join("package.json").exists() && project_dir.join("src-tauri").exists();
+    if !is_tauri_project && is_vite_project(&project_dir) {
+        project_dir = build_vite_dist_if_needed(&npm, &project_dir, &envs, &args.stdout_log, &args.stderr_log)?;
+    }
     if !is_tauri_project {
         require_file(&project_dir.join("index.html"), "index.html")?;
         project_dir = create_dist_wrapper(&args.toolchain_dir, &project_dir, &args.app_name, &args.app_identifier, &args.stdout_log)?;
@@ -872,8 +1230,6 @@ fn run_rust_build_exe(args: RustBuildExeArgs) -> Result<(), String> {
     fs::create_dir_all(&args.output_dir)
         .map_err(|e| format!("Impossible de creer {}: {e}", args.output_dir.display()))?;
 
-    let envs = build_env(&args.toolchain_dir);
-    let npm = args.toolchain_dir.join("runtimes").join("nodejs").join("npm.cmd");
     run_logged(
         Command::new(&npm).arg("install").current_dir(&project_dir).envs(envs.clone()),
         &args.stdout_log,
@@ -2080,6 +2436,56 @@ fn default_if_empty(value: &str, default_value: &str) -> String {
     }
 }
 
+fn normalize_apps(
+    apps: Vec<AppConfig>,
+    legacy_project_dir: &str,
+    legacy_app_name: &str,
+    legacy_app_identifier: &str,
+    legacy_output_dir: &str,
+) -> Vec<AppConfig> {
+    let mut normalized = Vec::new();
+    for app in apps {
+        let project_dir = app.project_dir.trim();
+        if project_dir.is_empty() {
+            continue;
+        }
+        let name = default_if_empty(&app.name, "Generated Android App");
+        normalized.push(AppConfig {
+            id: default_if_empty(&app.id, &stable_path_hash_string(project_dir)),
+            name: name.clone(),
+            project_dir: project_dir.to_string(),
+            app_identifier: default_if_empty(&app.app_identifier, &identifier_from_name(&name)),
+            output_dir: app.output_dir.trim().to_string(),
+        });
+    }
+
+    let legacy_project_dir = legacy_project_dir.trim();
+    if !legacy_project_dir.is_empty() && !normalized.iter().any(|app| app.project_dir.eq_ignore_ascii_case(legacy_project_dir)) {
+        let name = default_if_empty(legacy_app_name, "Generated Android App");
+        normalized.push(AppConfig {
+            id: stable_path_hash_string(legacy_project_dir),
+            name: name.clone(),
+            project_dir: legacy_project_dir.to_string(),
+            app_identifier: default_if_empty(legacy_app_identifier, &identifier_from_name(&name)),
+            output_dir: legacy_output_dir.trim().to_string(),
+        });
+    }
+    normalized
+}
+
+fn identifier_from_name(name: &str) -> String {
+    let slug = sanitize_project_name(name).replace('-', ".");
+    if slug.is_empty() {
+        "com.generated.androidapp".to_string()
+    } else {
+        format!("com.generated.{slug}")
+    }
+}
+
+fn stable_path_hash_string(value: &str) -> String {
+    format!("app-{}", stable_path_hash(Path::new(value)))
+}
+
 fn artifact_file_stem(value: &str, default_value: &str) -> String {
     let mut result = String::new();
     for ch in value.trim().chars() {
@@ -2200,9 +2606,11 @@ app.innerHTML = `
 `;
 
 let count = 0;
-document.querySelector<HTMLButtonElement>("#counter")?.addEventListener("click", (event) => {
+const counter = document.querySelector<HTMLButtonElement>("#counter");
+
+counter?.addEventListener("click", () => {
   count += 1;
-  event.currentTarget.textContent = String(count);
+  counter.textContent = String(count);
 });
 "##,
     )?;
@@ -2367,7 +2775,11 @@ fn main() {
             start_build,
             start_build_exe,
             create_vite_project,
+            inspect_vite_dist,
+            start_vite_build,
             start_vite_watch,
+            start_vite_dev,
+            open_project_application,
             open_project_vscode,
             launch_project_app,
             status,
