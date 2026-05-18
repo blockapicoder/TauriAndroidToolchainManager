@@ -249,7 +249,7 @@
 
       <nav class="tabs">
         <button id="installTab" class="tab active">Installer</button>
-        <button id="createTab" class="tab">Create</button>
+        <button id="createTab" class="tab">Create or Add</button>
         <button id="buildTab" class="tab">Builder</button>
         <button id="launcherTab" class="tab">Launcher</button>
       </nav>
@@ -300,8 +300,9 @@
 
           <div class="actions">
             <button id="createProjectBtn" class="primary">Create</button>
+            <button id="addProjectBtn">Add</button>
           </div>
-          <p class="hint" style="margin-top: 10px;">Create genere un projet Vite TypeScript et lance npm install avec le Node de la toolchain. Utilise Launcher pour ouvrir VS Code ou tester l'application en localhost.</p>
+          <p class="hint" id="createAddStatus" style="margin-top: 10px;">Create genere un projet Vite TypeScript. Add enregistre un projet existant seulement si son repertoire dist/index.html existe.</p>
         </div>
       </section>
 
@@ -427,6 +428,8 @@
       const buildBtn = document.querySelector("#buildBtn");
       const buildExeBtn = document.querySelector("#buildExeBtn");
       const createProjectBtn = document.querySelector("#createProjectBtn");
+      const addProjectBtn = document.querySelector("#addProjectBtn");
+      const createAddStatus = document.querySelector("#createAddStatus");
       const launchProjectBtn = document.querySelector("#launchProjectBtn");
       const launcherVsCodeBtn = document.querySelector("#launcherVsCodeBtn");
       const stopBtn = document.querySelector("#stopBtn");
@@ -509,6 +512,25 @@
         return (path || "").split(/[\\/]/).filter(Boolean).pop() || "Generated Android App";
       }
 
+      function sanitizeProjectName(value) {
+        return (value || "")
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_\-\s]+/g, "")
+          .replace(/[\s_]+/g, "-")
+          .replace(/-+/g, "-")
+          .replace(/^-|-$/g, "");
+      }
+
+      function joinPath(parent, child) {
+        const cleanParent = (parent || "").replace(/[\\/]+$/g, "");
+        return cleanParent && child ? `${cleanParent}\\${child}` : "";
+      }
+
+      function createCandidatePath() {
+        return joinPath(createParentDir.value.trim(), sanitizeProjectName(createProjectName.value.trim()));
+      }
+
       function upsertApp(app, shouldSelect = true) {
         if (!app || !app.project_dir) return;
         const normalized = {
@@ -573,6 +595,8 @@
       }
 
       let distStatusTimer = null;
+      let createAddTimer = null;
+      let createAddHasDist = false;
 
       function refreshDistStatusSoon() {
         clearTimeout(distStatusTimer);
@@ -594,6 +618,37 @@
         } catch (error) {
           buildDistStatus.textContent = String(error);
           buildDistStatus.style.color = "#ff9b9b";
+        }
+      }
+
+      function refreshCreateAddStatusSoon() {
+        clearTimeout(createAddTimer);
+        createAddTimer = setTimeout(refreshCreateAddStatus, 180);
+      }
+
+      async function refreshCreateAddStatus() {
+        const path = createCandidatePath();
+        createAddHasDist = false;
+        if (!path) {
+          createAddStatus.textContent = "Choisis un dossier parent et un nom de projet.";
+          createProjectBtn.disabled = false;
+          addProjectBtn.disabled = true;
+          return;
+        }
+        try {
+          const result = await invoke("inspect_vite_dist", { projectDir: path });
+          createAddHasDist = Boolean(result.ready);
+          createProjectBtn.disabled = createAddHasDist;
+          addProjectBtn.disabled = !createAddHasDist;
+          createAddStatus.textContent = createAddHasDist
+            ? `dist trouve: ${result.dist_dir}. Add peut enregistrer cette application.`
+            : `Aucun dist/index.html trouve pour ${path}. Create peut creer le projet.`;
+          createAddStatus.style.color = createAddHasDist ? "#7ee787" : "#ffd27d";
+        } catch (error) {
+          createProjectBtn.disabled = false;
+          addProjectBtn.disabled = true;
+          createAddStatus.textContent = `Verification Add impossible: ${error}`;
+          createAddStatus.style.color = "#ff9b9b";
         }
       }
 
@@ -730,7 +785,8 @@
         buildBtn.disabled = blocked;
         buildExeBtn.disabled = blocked;
         buildDistBtn.disabled = blocked || apps.length === 0;
-        createProjectBtn.disabled = state.running;
+        createProjectBtn.disabled = state.running || createAddHasDist;
+        addProjectBtn.disabled = state.running || !createAddHasDist;
         launchProjectBtn.disabled = false;
         launcherVsCodeBtn.disabled = blocked;
         buildAppSelect.disabled = blocked || apps.length === 0;
@@ -798,6 +854,11 @@
       [installDir, buildToolchainDir, createToolchainDir, launcherToolchainDir, createParentDir, createProjectName, launcherProjectDir, outputDir, appName, appIdentifier].forEach((input) => {
         input.addEventListener("input", saveConfigSoon);
         input.addEventListener("change", saveConfigSoon);
+      });
+
+      [createParentDir, createProjectName].forEach((input) => {
+        input.addEventListener("input", refreshCreateAddStatusSoon);
+        input.addEventListener("change", refreshCreateAddStatusSoon);
       });
 
       buildToolchainDir.addEventListener("change", () => {
@@ -917,6 +978,32 @@
         }
       });
 
+      addProjectBtn.addEventListener("click", async () => {
+        await refreshCreateAddStatus();
+        if (!createAddHasDist) {
+          taskLine.textContent = "Add impossible: dist/index.html est introuvable.";
+          return;
+        }
+        const path = createCandidatePath();
+        const addedName = createProjectName.value.trim() || nameFromPath(path);
+        upsertApp({
+          id: appIdForPath(path),
+          name: addedName,
+          project_dir: path,
+          app_identifier: identifierFromName(addedName),
+          output_dir: outputDir.value.trim()
+        });
+        projectDir.value = path;
+        launcherProjectDir.value = path;
+        appName.value = addedName;
+        appIdentifier.value = identifierFromName(addedName);
+        buildToolchainDir.value = createToolchainDir.value.trim() || buildToolchainDir.value;
+        launcherToolchainDir.value = createToolchainDir.value.trim() || launcherToolchainDir.value;
+        taskLine.textContent = `Application ajoutee: ${path}`;
+        await saveConfigNow();
+        await refreshDistStatus();
+      });
+
       launchProjectBtn.addEventListener("click", async () => {
         projectDir.value = launcherProjectDir.value.trim();
         buildToolchainDir.value = launcherToolchainDir.value.trim();
@@ -981,7 +1068,10 @@
         await refreshStatus();
       });
 
-      loadConfig().finally(refreshStatus);
+      loadConfig().finally(async () => {
+        await refreshCreateAddStatus();
+        await refreshStatus();
+      });
     </script>
   </body>
 </html>
